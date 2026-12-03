@@ -75,6 +75,56 @@ function parseArgs(argv) {
 }
 
 /**
+ * How long to wait for one API response before giving up.
+ *
+ * Without this a server that accepts the connection and then stalls would
+ * hang the harness forever: fetch has no timeout of its own.
+ */
+const REQUEST_TIMEOUT_MS = 120000;
+
+/**
+ * Thrown when the API cannot be reached at all: wrong address, nothing
+ * listening, DNS failure, no internet, or a request that timed out.
+ *
+ * Separate from ApiError because the two mean different things to the user.
+ * ApiError means "the server answered and said no" (check your key, your
+ * model name). NetworkError means "nobody answered" (check the URL, check
+ * your connection).
+ */
+class NetworkError extends Error {
+  constructor(url, cause) {
+    const reason =
+      cause && cause.name === "TimeoutError"
+        ? "no response within " + REQUEST_TIMEOUT_MS / 1000 + "s"
+        : describeCause(cause);
+    super("cannot reach the model API at " + url + " (" + reason + ")");
+    this.name = "NetworkError";
+    this.cause = cause;
+  }
+}
+
+/**
+ * Dig the real reason out of a Node fetch failure.
+ *
+ * Node always rejects with a bare TypeError("fetch failed") and hides the
+ * useful part one level down in e.cause, so walk the chain and take the first
+ * thing worth printing:
+ *
+ *   [0] TypeError  "fetch failed"                            <- useless
+ *   [1] Error      code=ENOTFOUND "getaddrinfo ENOTFOUND ..."  <- this
+ *
+ * Prefer .code (ECONNREFUSED, ENOTFOUND, ECONNRESET) because it is stable
+ * and greppable; fall back to a message that is not "fetch failed".
+ */
+function describeCause(error) {
+  for (let e = error; e; e = e.cause) {
+    if (e.code) return e.code;
+    if (e.message && e.message !== "fetch failed") return e.message;
+  }
+  return (error && error.message) || "unknown network error";
+}
+
+/**
  * Thrown when the API answers with status 400 or higher.
  *
  * The status is kept as its own field rather than only baked into the
@@ -88,6 +138,18 @@ class ApiError extends Error {
     this.status = status;
     this.detail = detail;
   }
+}
+
+/**
+ * Squash text onto one short line, for printing inside an error message.
+ *
+ * Needed because a base URL that points at a web page instead of an API
+ * answers with a whole minified HTML document, and dumping 500 characters of
+ * it buries the one part the user needs: the status code at the front.
+ */
+function shorten(text, limit = 200) {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > limit ? oneLine.slice(0, limit) + "..." : oneLine;
 }
 
 /**
@@ -111,7 +173,7 @@ async function safeText(response) {
       /* not JSON - use the raw text below */
     }
 
-    return body.slice(0, 500); // an HTML error page would otherwise flood the terminal
+    return shorten(body); // an HTML error page would otherwise flood the terminal
   } catch {
     return "";
   }
@@ -133,16 +195,22 @@ async function callLLM(baseUrl, apiKey, model, messages) {
     messages: messages,
   };
 
-  // fetch throws (rejects) when the server can't be reached.
-  // TODO(phase 0): catch that and print a friendly message instead of a crash.
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: "Bearer " + apiKey,
-    },
-    body: JSON.stringify(body), // JS object -> JSON text
-  });
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + apiKey,
+      },
+      body: JSON.stringify(body), // JS object -> JSON text
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (e) {
+    // fetch rejects when the server can't be reached at all. Translate it
+    // into a message that names the address and the reason.
+    throw new NetworkError(url, e);
+  }
 
   // Unlike Python's urllib, fetch does NOT reject on 4xx/5xx: as far as it is
   // concerned a 401 is a perfectly successful HTTP exchange. The status has to
@@ -152,7 +220,13 @@ async function callLLM(baseUrl, apiKey, model, messages) {
     throw new ApiError(response.status, await safeText(response));
   }
 
-  return await response.json(); // JSON text -> JS object
+  try {
+    return await response.json(); // JSON text -> JS object
+  } catch (e) {
+    // A 200 whose body is not JSON: usually a proxy, a captive portal or a
+    // base URL that points at a web page instead of an API.
+    throw new Error("the API returned a response that is not valid JSON: " + e.message);
+  }
 }
 
 async function main() {
