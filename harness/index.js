@@ -60,7 +60,7 @@ async function main() {
     config = loadConfig();
   } catch (e) {
     console.error("Error: " + e.message);
-    console.error('Usage: node harness/index.js -p "your prompt"');
+    console.error('Usage: node harness/index.js [-p "your prompt"] [--yes]');
     return 1;
   }
 

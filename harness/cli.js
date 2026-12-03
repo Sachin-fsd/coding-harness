@@ -11,11 +11,12 @@ const { shorten } = require("./util");
  * order, so walk argv instead of assuming positions. process.argv[0] is the
  * node binary and argv[1] is this script, so real arguments start at index 2.
  *
- *     node index.js -p "fix the tests"   ->  { prompt: "fix the tests" }
- *     node index.js                      ->  { prompt: null }  (chat mode, phase 2)
+ *     node index.js -p "fix it"          ->  { prompt: "fix it", autoApprove: false }
+ *     node index.js --yes -p "fix it"    ->  { prompt: "fix it", autoApprove: true }
+ *     node index.js                      ->  { prompt: null }  (chat mode)
  */
 function parseArgs(argv) {
-  const options = { prompt: null };
+  const options = { prompt: null, autoApprove: false };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -26,6 +27,10 @@ function parseArgs(argv) {
         throw new Error("the " + arg + " flag needs a prompt after it");
       }
       options.prompt = argv[++i]; // ++i consumes the value so the loop skips it
+    } else if (arg === "--yes" || arg === "-y") {
+      // Answer yes to every permission question. Only sane in a scratch
+      // folder, and the tests need it to drive the tools without a human.
+      options.autoApprove = true;
     } else {
       // Better to stop than to guess: a typo like "-P" would otherwise be
       // silently ignored and the harness would send the wrong prompt.
