@@ -20,18 +20,20 @@
  *   config.js  settings from the environment and .env
  *   api.js     HTTP to the model: retries, error types, response unwrapping
  *   cli.js     flag parsing and stderr diagnostics
+ *   tools.js   the tools the model may ask for, and how they run
  *   util.js    small shared helpers
  */
 
 const { loadConfig } = require("./config");
 const { callLLMWithRetry, assistantMessage } = require("./api");
 const { parseArgs, reportUsage } = require("./cli");
+const { toolSchemas } = require("./tools");
 
 /**
  * Answer a single prompt and print the reply.
  *
- * One request for now. Phase 1 adds tools and phase 2 turns this into the
- * agent loop, which is why the model call already sits behind api.js.
+ * Still one request: the model is now told which tools exist, but handling a
+ * tool call it asks for comes in the next step.
  */
 async function runOnce(config, prompt) {
   // A conversation is just a list of messages. Each has a role and some content.
@@ -42,7 +44,10 @@ async function runOnce(config, prompt) {
   //   "choices": [ { "message": { "role": "assistant", "content": "Hello!" }, "finish_reason": "stop" } ],
   //   "usage":   { "prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15 }
   // }
-  const data = await callLLMWithRetry(config, messages);
+  // The tools list goes with every request: the model has no memory of it
+  // from one call to the next, so leaving it out of a later request would
+  // quietly take the tools away mid-task.
+  const data = await callLLMWithRetry(config, messages, toolSchemas());
   reportUsage(data.usage);
 
   // content is null when the model answers with tool_calls instead of text.

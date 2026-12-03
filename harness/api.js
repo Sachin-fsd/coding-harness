@@ -119,13 +119,19 @@ async function safeText(response) {
  *              Authorization: Bearer <apiKey>
  *     Body:    {"model": "...", "messages": [ {"role": "user", "content": "..."} ]}
  */
-async function callLLM(config, messages) {
+async function callLLM(config, messages, tools) {
   const { baseUrl, apiKey, model } = config;
   const url = baseUrl.replace(/\/+$/, "") + "/chat/completions";
   const body = {
     model: model,
     messages: messages,
   };
+
+  // Only send "tools" when there are some. An empty list is not the same as
+  // no list to every provider, and some reject it outright.
+  if (tools && tools.length) {
+    body.tools = tools;
+  }
 
   let response;
   try {
@@ -172,10 +178,10 @@ async function callLLM(config, messages) {
  * wrong in two seconds, and resending a 400 just resends the same malformed
  * body. Retrying those would turn one clear error into a slow one.
  */
-async function callLLMWithRetry(config, messages) {
+async function callLLMWithRetry(config, messages, tools) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await callLLM(config, messages);
+      return await callLLM(config, messages, tools);
     } catch (e) {
       const rateLimited = e instanceof ApiError && e.status === 429;
       const triesLeft = attempt < RETRY_DELAYS_MS.length;
