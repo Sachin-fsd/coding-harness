@@ -6,7 +6,8 @@
  * tools the model asks for, and keeps going until the task is done.
  *
  * Run it (Node.js 18 or newer - it has fetch built in):
- *     node harness/index.js -p "your prompt"
+ *     node harness/index.js -p "your prompt"    one prompt, then exit
+ *     node harness/index.js                     an interactive session
  *
  * Settings come from the environment or a .env file (see .env.example):
  *     LLM_BASE_URL   e.g. https://api.groq.com/openai/v1
@@ -19,6 +20,8 @@
  *   index.js   this file - wiring, and the one-shot run
  *   agent.js   the agent loop
  *   prompt.js  the system prompt
+ *   chat.js    chat mode and the slash commands
+ *   input.js   one line-at-a-time reader for stdin
  *   config.js  settings from the environment and .env
  *   api.js     HTTP to the model: retries, error types, response unwrapping
  *   cli.js     flag parsing and stderr diagnostics
@@ -30,6 +33,8 @@ const { loadConfig } = require("./config");
 const { agentLoop } = require("./agent");
 const { parseArgs } = require("./cli");
 const { systemPrompt } = require("./prompt");
+const { runChat } = require("./chat");
+const { createLineReader } = require("./input");
 
 /**
  * Answer a single prompt and print the reply.
@@ -59,17 +64,25 @@ async function main() {
     return 1;
   }
 
-  // Chat mode (no -p) arrives in phase 2. Until then, fall back to a greeting
-  // so that running the harness with no arguments still does something.
-  const prompt = options.prompt !== null ? options.prompt : "Say hello in one short sentence.";
-
   // The single place where anything thrown below becomes a message and an
   // exit code. Every failure path in the harness ends up here, which is what
   // makes "the user never sees a stack trace" a property of the structure
   // rather than something to remember at each call site.
   try {
-    await runOnce(config, prompt);
-    return 0;
+    // -p means one prompt and exit; no -p means an interactive session.
+    if (options.prompt !== null) {
+      await runOnce(config, options.prompt);
+      return 0;
+    }
+
+    // One reader for the whole session: the chat loop and the phase 3
+    // permission prompt both take lines from it, in turn.
+    const reader = createLineReader();
+    try {
+      return await runChat(config, reader);
+    } finally {
+      reader.close(); // or node keeps the process alive waiting on stdin
+    }
   } catch (e) {
     console.error("Error: " + e.message);
     return 1;
