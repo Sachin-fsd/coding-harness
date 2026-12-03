@@ -75,6 +75,49 @@ function parseArgs(argv) {
 }
 
 /**
+ * Thrown when the API answers with status 400 or higher.
+ *
+ * The status is kept as its own field rather than only baked into the
+ * message, because step 5 needs to test for 429 specifically to decide
+ * whether retrying is worth it.
+ */
+class ApiError extends Error {
+  constructor(status, detail) {
+    super("API returned HTTP " + status + (detail ? ": " + detail : ""));
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+/**
+ * Read an error response body as text, returning "" instead of throwing.
+ *
+ * This runs on the failure path, where the body may be empty, truncated or
+ * not JSON at all. Losing the detail is acceptable; losing the status code
+ * because reading the body threw is not.
+ */
+async function safeText(response) {
+  try {
+    const body = (await response.text()).trim();
+
+    // Providers wrap the real message in {"error": {"message": "..."}}.
+    // Pull it out when it is there, fall back to the raw body when it is not.
+    try {
+      const parsed = JSON.parse(body);
+      const message = parsed && parsed.error && (parsed.error.message || parsed.error);
+      if (message) return String(message);
+    } catch {
+      /* not JSON - use the raw text below */
+    }
+
+    return body.slice(0, 500); // an HTML error page would otherwise flood the terminal
+  } catch {
+    return "";
+  }
+}
+
+/**
  * Send a Chat Completions request and return the parsed JSON response.
  *
  * The request is a plain HTTP POST:
@@ -101,8 +144,13 @@ async function callLLM(baseUrl, apiKey, model, messages) {
     body: JSON.stringify(body), // JS object -> JSON text
   });
 
-  // Unlike Python's urllib, fetch does NOT throw on 4xx/5xx responses.
-  // TODO(phase 0): check response.ok / response.status and handle errors (401, 429, ...).
+  // Unlike Python's urllib, fetch does NOT reject on 4xx/5xx: as far as it is
+  // concerned a 401 is a perfectly successful HTTP exchange. The status has to
+  // be checked by hand, or the harness carries on and trips over a body that
+  // holds an error object instead of "choices".
+  if (!response.ok) {
+    throw new ApiError(response.status, await safeText(response));
+  }
 
   return await response.json(); // JSON text -> JS object
 }
@@ -137,7 +185,13 @@ async function main() {
   // A conversation is just a list of messages. Each has a role and some content.
   const messages = [{ role: "user", content: prompt }];
 
-  const data = await callLLM(baseUrl, apiKey, model, messages);
+  let data;
+  try {
+    data = await callLLM(baseUrl, apiKey, model, messages);
+  } catch (e) {
+    console.error("Error: " + e.message);
+    return 1;
+  }
 
   // The response looks like:
   // {
