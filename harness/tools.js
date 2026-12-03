@@ -18,6 +18,7 @@ const fs = require("fs");
 const path = require("path");
 
 const { shorten } = require("./util");
+const { reportToolCall } = require("./cli");
 
 /**
  * How much of a tool result is sent to the model.
@@ -125,6 +126,8 @@ async function runTool(name, argsJson) {
     }
   }
 
+  reportToolCall(name, args);
+
   let result;
   try {
     result = await tool.run(args);
@@ -176,4 +179,32 @@ function truncate(text) {
   );
 }
 
-module.exports = { TOOLS, toolSchemas, runTool, MAX_RESULT_CHARS };
+/**
+ * Run every tool call in one assistant message and return the tool messages
+ * that answer them.
+ *
+ * The model may ask for several tools at once, so this returns a list. Each
+ * reply must carry the tool_call_id of the call it answers: that id, not the
+ * order, is what pairs them up, and the API returns 400 if one is missing or
+ * unmatched.
+ *
+ * Results are always strings. A tool message with a non-string content is
+ * another 400.
+ */
+async function runToolCalls(toolCalls) {
+  const messages = [];
+
+  for (const call of toolCalls) {
+    const fn = call.function || {};
+    const result = await runTool(fn.name, fn.arguments);
+    messages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: result,
+    });
+  }
+
+  return messages;
+}
+
+module.exports = { TOOLS, toolSchemas, runTool, runToolCalls, MAX_RESULT_CHARS };

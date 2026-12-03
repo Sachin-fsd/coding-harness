@@ -2,6 +2,8 @@
  * The command line: reading flags, and writing diagnostics to stderr.
  */
 
+const { shorten } = require("./util");
+
 /**
  * Read the command line into a small options object.
  *
@@ -52,4 +54,20 @@ function reportUsage(usage) {
   console.error("[tokens: " + (inTokens ?? "?") + " in, " + (outTokens ?? "?") + " out]");
 }
 
-module.exports = { parseArgs, reportUsage };
+/**
+ * Show a tool call on stderr as it happens.
+ *
+ * Without this the harness goes quiet for seconds at a time and there is no
+ * way to tell a slow model from a tool that has hung. It also makes a wrong
+ * tool call obvious straight away, which is most of debugging a harness.
+ *
+ * stderr again, so the model's answer on stdout stays clean.
+ */
+function reportToolCall(name, args) {
+  const shown = Object.entries(args || {})
+    .map(([key, value]) => key + "=" + shorten(JSON.stringify(value), 60))
+    .join(" ");
+  console.error("[tool] " + name + (shown ? " " + shown : ""));
+}
+
+module.exports = { parseArgs, reportUsage, reportToolCall };

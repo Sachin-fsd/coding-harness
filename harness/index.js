@@ -27,32 +27,58 @@
 const { loadConfig } = require("./config");
 const { callLLMWithRetry, assistantMessage } = require("./api");
 const { parseArgs, reportUsage } = require("./cli");
-const { toolSchemas } = require("./tools");
+const { toolSchemas, runToolCalls } = require("./tools");
+
+/**
+ * Work on a conversation until the model answers with text, and return that
+ * answer.
+ *
+ * The cycle is: send the messages, and if the reply is a tool call rather
+ * than an answer, run it, append the result, and send everything again. The
+ * model sees its own request and the result side by side, so it can use the
+ * result in its next reply.
+ *
+ *   user -> assistant(tool_calls) -> tool(result) -> assistant("the answer")
+ *
+ * One round trip is handled here. Phase 2 turns this into a real loop so the
+ * model can take many steps.
+ */
+async function runTurn(config, messages) {
+  // The tools list goes with every request: the model has no memory of it
+  // from one call to the next, so leaving it out of a later request would
+  // quietly take the tools away mid-task.
+  let data = await callLLMWithRetry(config, messages, toolSchemas());
+  reportUsage(data.usage);
+
+  let message = assistantMessage(data);
+
+  if (message.tool_calls && message.tool_calls.length) {
+    // Append the assistant message exactly as it arrived. The API matches
+    // each tool result to the call that asked for it, so dropping or
+    // rebuilding this message means a 400 - and "arguments" has to stay the
+    // JSON *string* it came as, which keeping the original object ensures.
+    messages.push(message);
+
+    // One tool message per call, each carrying its tool_call_id.
+    messages.push(...(await runToolCalls(message.tool_calls)));
+
+    // Ask again, now that the conversation contains the results.
+    data = await callLLMWithRetry(config, messages, toolSchemas());
+    reportUsage(data.usage);
+    message = assistantMessage(data);
+  }
+
+  // content is null when a model replies with tool calls and no text.
+  return message.content ?? "";
+}
 
 /**
  * Answer a single prompt and print the reply.
- *
- * Still one request: the model is now told which tools exist, but handling a
- * tool call it asks for comes in the next step.
  */
 async function runOnce(config, prompt) {
   // A conversation is just a list of messages. Each has a role and some content.
   const messages = [{ role: "user", content: prompt }];
-
-  // The response looks like:
-  // {
-  //   "choices": [ { "message": { "role": "assistant", "content": "Hello!" }, "finish_reason": "stop" } ],
-  //   "usage":   { "prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15 }
-  // }
-  // The tools list goes with every request: the model has no memory of it
-  // from one call to the next, so leaving it out of a later request would
-  // quietly take the tools away mid-task.
-  const data = await callLLMWithRetry(config, messages, toolSchemas());
-  reportUsage(data.usage);
-
-  // content is null when the model answers with tool_calls instead of text.
-  // Phase 1 handles that properly; here an empty line is enough.
-  console.log(assistantMessage(data).content ?? "");
+  console.log(await runTurn(config, messages));
 }
 
 async function main() {
