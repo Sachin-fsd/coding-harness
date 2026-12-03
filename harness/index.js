@@ -6,7 +6,7 @@
  * Your job over the day is to grow it into a full coding agent.
  *
  * Run it (Node.js 18 or newer - it has fetch built in):
- *     node index.js
+ *     node index.js -p "your prompt"
  *
  * Before running, set three environment variables (or put them in a .env file
  * in the folder you run from - see .env.example in the repo root):
@@ -41,6 +41,37 @@ function loadDotenv(file) {
     const value = line.slice(i + 1).trim().replace(/^["']|["']$/g, "");
     if (process.env[key] === undefined) process.env[key] = value;
   }
+}
+
+/**
+ * Read the command line into a small options object.
+ *
+ * The contract (docs/contract.md section 3) says the flags may appear in any
+ * order, so walk argv instead of assuming positions. process.argv[0] is the
+ * node binary and argv[1] is this script, so real arguments start at index 2.
+ *
+ *     node index.js -p "fix the tests"   ->  { prompt: "fix the tests" }
+ *     node index.js                      ->  { prompt: null }  (chat mode, phase 2)
+ */
+function parseArgs(argv) {
+  const options = { prompt: null };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "-p" || arg === "--prompt") {
+      // The prompt is the NEXT argument. The shell has already removed the
+      // quotes, so a multi-word prompt arrives as a single element.
+      if (i + 1 >= argv.length) {
+        throw new Error("the " + arg + " flag needs a prompt after it");
+      }
+      options.prompt = argv[++i]; // ++i consumes the value so the loop skips it
+    } else {
+      // Better to stop than to guess: a typo like "-P" would otherwise be
+      // silently ignored and the harness would send the wrong prompt.
+      throw new Error("unknown argument: " + arg);
+    }
+  }
+  return options;
 }
 
 /**
@@ -90,9 +121,18 @@ async function main() {
     return 1;
   }
 
-  // TODO(phase 0): read the prompt from the command line:  node index.js -p "your prompt"
-  //                (look at process.argv)
-  const prompt = "Say hello in one short sentence.";
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (e) {
+    console.error("Error: " + e.message);
+    console.error('Usage: node harness/index.js -p "your prompt"');
+    return 1;
+  }
+
+  // Chat mode (no -p) arrives in phase 2. Until then, fall back to a greeting
+  // so that running the harness with no arguments still does something.
+  const prompt = options.prompt !== null ? options.prompt : "Say hello in one short sentence.";
 
   // A conversation is just a list of messages. Each has a role and some content.
   const messages = [{ role: "user", content: prompt }];
