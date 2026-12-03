@@ -18,6 +18,7 @@
  * Layout
  *   index.js   this file - wiring, and the one-shot run
  *   agent.js   the agent loop
+ *   prompt.js  the system prompt
  *   config.js  settings from the environment and .env
  *   api.js     HTTP to the model: retries, error types, response unwrapping
  *   cli.js     flag parsing and stderr diagnostics
@@ -28,6 +29,7 @@
 const { loadConfig } = require("./config");
 const { agentLoop } = require("./agent");
 const { parseArgs } = require("./cli");
+const { systemPrompt } = require("./prompt");
 
 /**
  * Answer a single prompt and print the reply.
@@ -35,7 +37,13 @@ const { parseArgs } = require("./cli");
 async function runOnce(config, prompt) {
   // A conversation is just a list of messages. Each has a role and some
   // content. This array is the agent's whole memory.
-  const messages = [{ role: "user", content: prompt }];
+  //
+  // The system message always comes first: it is the model's only knowledge
+  // of where it is running and how it is meant to behave.
+  const messages = [
+    { role: "system", content: systemPrompt() },
+    { role: "user", content: prompt },
+  ];
   console.log(await agentLoop(config, messages));
 }
 
