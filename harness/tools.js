@@ -20,6 +20,7 @@ const { spawn } = require("child_process");
 
 const { shorten } = require("./util");
 const { reportToolCall } = require("./cli");
+const { renderSkill } = require("./skills");
 
 /**
  * How much of a tool result is sent to the model.
@@ -269,11 +270,61 @@ function kill(child, detached) {
   }
 }
 
+/**
+ * use_skill: let the model load a skill's instructions itself.
+ *
+ * The other half of the two ways in. The user types /explain when they know
+ * which skill they want; the model calls use_skill when it works that out on
+ * its own, having seen the one-line descriptions in the system prompt.
+ *
+ * No permission needed: reading instructions changes nothing. What the model
+ * then does with them is governed by the tools those actions go through.
+ */
+const useSkill = {
+  schema: {
+    name: "use_skill",
+    description:
+      "Load the full instructions for one of the available skills, by name. " +
+      "The skills and what they are for are listed in the system prompt. " +
+      "Load a skill when it matches the task, then follow its instructions.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          description: "The skill's name, exactly as listed, e.g. project-stats",
+        },
+      },
+      required: ["name"],
+    },
+  },
+
+  async run(args, context) {
+    const skills = context.skills || new Map();
+    const skill = skills.get(args.name);
+
+    if (!skill) {
+      // Listing the real names turns a wrong guess into a one-step recovery
+      // instead of a dead end.
+      const names = [...skills.keys()];
+      return (
+        "Error: no skill named " + JSON.stringify(args.name) + ". " +
+        (names.length ? "Available skills: " + names.join(", ") : "This project has no skills.")
+      );
+    }
+
+    // Same rendering the /name command uses, so a skill behaves identically
+    // whoever loaded it.
+    return renderSkill(skill);
+  },
+};
+
 /** Every tool, looked up by the name the model uses. */
 const TOOLS = {
   [readFile.schema.name]: readFile,
   [writeFile.schema.name]: writeFile,
   [runCommand.schema.name]: runCommand,
+  [useSkill.schema.name]: useSkill,
 };
 
 /**
@@ -283,11 +334,15 @@ const TOOLS = {
  * advertised to the model without being runnable, or renamed in one place
  * and not the other.
  */
-function toolSchemas() {
-  return Object.values(TOOLS).map((tool) => ({
-    type: "function",
-    function: tool.schema,
-  }));
+function toolSchemas({ skills } = {}) {
+  return Object.values(TOOLS)
+    // Hide use_skill when the project has no skills. Advertising a tool whose
+    // every call can only fail wastes tokens and invites the model to try it.
+    .filter((tool) => tool !== useSkill || (skills && skills.size > 0))
+    .map((tool) => ({
+      type: "function",
+      function: tool.schema,
+    }));
 }
 
 /**
@@ -354,7 +409,7 @@ async function runTool(name, argsJson, context = {}) {
 
   let result;
   try {
-    result = await tool.run(args);
+    result = await tool.run(args, context);
   } catch (e) {
     return "Error: " + name + " failed: " + describeFsError(e, args.path);
   }

@@ -40,7 +40,7 @@ const MAX_STEPS = 20;
  */
 async function agentLoop(config, messages, context = {}) {
   for (let step = 1; step <= MAX_STEPS; step++) {
-    const data = await callLLMWithRetry(config, messages, toolSchemas());
+    const data = await callLLMWithRetry(config, messages, toolSchemas(context));
     reportUsage(data.usage);
 
     const message = assistantMessage(data);

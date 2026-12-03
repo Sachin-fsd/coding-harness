@@ -95,8 +95,12 @@ async function main() {
   const skills = discoverSkills();
 
   const reader = createLineReader();
+  // The tools' view of the run: who to ask for permission, and which skills
+  // exist. Passed down rather than reached for globally, so a phase 5
+  // subagent could be given a different one.
   const context = {
     approve: createApprover({ autoApprove: options.autoApprove, reader }),
+    skills,
   };
 
   try {
