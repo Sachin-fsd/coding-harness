@@ -22,6 +22,7 @@
  *   prompt.js  the system prompt
  *   chat.js    chat mode and the slash commands
  *   input.js   one line-at-a-time reader for stdin
+ *   permissions.js  the approval prompt for risky tools
  *   config.js  settings from the environment and .env
  *   api.js     HTTP to the model: retries, error types, response unwrapping
  *   cli.js     flag parsing and stderr diagnostics
@@ -35,11 +36,12 @@ const { parseArgs } = require("./cli");
 const { systemPrompt } = require("./prompt");
 const { runChat } = require("./chat");
 const { createLineReader } = require("./input");
+const { createApprover } = require("./permissions");
 
 /**
  * Answer a single prompt and print the reply.
  */
-async function runOnce(config, prompt) {
+async function runOnce(config, prompt, context) {
   // A conversation is just a list of messages. Each has a role and some
   // content. This array is the agent's whole memory.
   //
@@ -49,7 +51,7 @@ async function runOnce(config, prompt) {
     { role: "system", content: systemPrompt() },
     { role: "user", content: prompt },
   ];
-  console.log(await agentLoop(config, messages));
+  console.log(await agentLoop(config, messages, context));
 }
 
 async function main() {
@@ -68,24 +70,29 @@ async function main() {
   // exit code. Every failure path in the harness ends up here, which is what
   // makes "the user never sees a stack trace" a property of the structure
   // rather than something to remember at each call site.
+  // One reader for the whole run. Both the chat loop and the permission
+  // prompt take lines from it, in turn - which is what makes "the answer to
+  // a permission question is the next line of stdin" true in both modes.
+  const reader = createLineReader();
+  const context = {
+    approve: createApprover({ autoApprove: options.autoApprove, reader }),
+  };
+
   try {
     // -p means one prompt and exit; no -p means an interactive session.
+    // One-shot still needs the reader: a permission prompt can appear there
+    // too, and with nothing on stdin the answer is EOF, meaning no.
     if (options.prompt !== null) {
-      await runOnce(config, options.prompt);
+      await runOnce(config, options.prompt, context);
       return 0;
     }
 
-    // One reader for the whole session: the chat loop and the phase 3
-    // permission prompt both take lines from it, in turn.
-    const reader = createLineReader();
-    try {
-      return await runChat(config, reader);
-    } finally {
-      reader.close(); // or node keeps the process alive waiting on stdin
-    }
+    return await runChat(config, reader, context);
   } catch (e) {
     console.error("Error: " + e.message);
     return 1;
+  } finally {
+    reader.close(); // or node keeps the process alive waiting on stdin
   }
 }
 

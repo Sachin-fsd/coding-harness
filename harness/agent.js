@@ -35,9 +35,10 @@ const MAX_STEPS = 20;
  * model itself remembers nothing between requests, so this array is where
  * the conversation actually lives.
  *
+ * @param context   passed to the tools: { approve } for permission prompts
  * @returns {Promise<string>} the model's final answer
  */
-async function agentLoop(config, messages) {
+async function agentLoop(config, messages, context = {}) {
   for (let step = 1; step <= MAX_STEPS; step++) {
     const data = await callLLMWithRetry(config, messages, toolSchemas());
     reportUsage(data.usage);
@@ -57,7 +58,7 @@ async function agentLoop(config, messages) {
     // Otherwise run every call in this reply and append one result each. A
     // model may ask for several at once, and runToolCalls pairs each result
     // to its call by tool_call_id.
-    messages.push(...(await runToolCalls(message.tool_calls)));
+    messages.push(...(await runToolCalls(message.tool_calls, context)));
   }
 
   // Out of steps. Report it on stderr and return a sentence rather than

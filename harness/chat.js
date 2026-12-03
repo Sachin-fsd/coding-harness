@@ -28,9 +28,11 @@ function newConversation() {
 /**
  * Run the chat session until /exit or end of input.
  *
- * @param reader a line reader, shared with the phase 3 permission prompt
+ * @param reader   the shared line reader
+ * @param context  passed to the tools; its approve() reads from that same
+ *                 reader, so a permission answer is simply the next line
  */
-async function runChat(config, reader) {
+async function runChat(config, reader, context) {
   let messages = newConversation();
 
   for (;;) {
@@ -61,7 +63,7 @@ async function runChat(config, reader) {
 
     // The loop appends the assistant's reply to `messages` itself, which is
     // what makes the next turn able to refer back to this one.
-    console.log(await agentLoop(config, messages));
+    console.log(await agentLoop(config, messages, context));
   }
 }
 

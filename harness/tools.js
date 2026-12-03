@@ -301,8 +301,9 @@ function toolSchemas() {
  *
  * @param {string} name       the tool the model asked for
  * @param {string} argsJson   the raw "arguments" string from the response
+ * @param {object} context    { approve } - asked before a risky tool runs
  */
-async function runTool(name, argsJson) {
+async function runTool(name, argsJson, context = {}) {
   const tool = TOOLS[name];
   if (!tool) {
     // The model invented a tool. Say so, and list what does exist: a capable
@@ -334,6 +335,22 @@ async function runTool(name, argsJson) {
   }
 
   reportToolCall(name, args);
+
+  // Ask before anything that can change or destroy something. The check sits
+  // here, in the one place every tool call passes through, rather than inside
+  // each tool: a new tool is then guarded by declaring needsPermission, and
+  // cannot forget to ask.
+  if (tool.needsPermission) {
+    const describe = tool.describe ? tool.describe(args) : name;
+    const approve = context.approve;
+    const allowed = approve ? await approve(describe) : false;
+
+    if (!allowed) {
+      // "denied" is a result, not an exception: the loop continues and the
+      // model can offer something else instead.
+      return "Denied: the user did not allow this " + name + " call.";
+    }
+  }
 
   let result;
   try {
@@ -398,12 +415,12 @@ function truncate(text) {
  * Results are always strings. A tool message with a non-string content is
  * another 400.
  */
-async function runToolCalls(toolCalls) {
+async function runToolCalls(toolCalls, context) {
   const messages = [];
 
   for (const call of toolCalls) {
     const fn = call.function || {};
-    const result = await runTool(fn.name, fn.arguments);
+    const result = await runTool(fn.name, fn.arguments, context);
     messages.push({
       role: "tool",
       tool_call_id: call.id,
