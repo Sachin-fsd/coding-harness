@@ -274,6 +274,41 @@ async function callLLMWithRetry(baseUrl, apiKey, model, messages) {
   }
 }
 
+/**
+ * Pull the assistant message out of a Chat Completions response.
+ *
+ * Reaching straight for data.choices[0].message throws a TypeError when a
+ * provider answers 200 with a shape we did not expect, and the contract rules
+ * out stack traces everywhere (section 4), not only on the paths that are
+ * easy to foresee. Failing with a readable sentence keeps that promise.
+ */
+function assistantMessage(data) {
+  const choice = data && Array.isArray(data.choices) ? data.choices[0] : undefined;
+  if (!choice || !choice.message) {
+    throw new Error("the API response contained no choices: " + shorten(JSON.stringify(data), 300));
+  }
+  return choice.message;
+}
+
+/**
+ * Print the token usage of one response to stderr.
+ *
+ * stderr, not stdout, so that `node harness/index.js -p "..." > answer.txt`
+ * captures the model's reply and nothing else. Diagnostics and answers travel
+ * on separate streams; that split is what lets the harness be piped into
+ * other tools later.
+ *
+ * `usage` is optional in the OpenAI-compatible schema and some providers omit
+ * it, so missing counts are skipped rather than printed as "undefined".
+ */
+function reportUsage(usage) {
+  if (!usage) return;
+  const inTokens = usage.prompt_tokens;
+  const outTokens = usage.completion_tokens;
+  if (inTokens === undefined && outTokens === undefined) return;
+  console.error("[tokens: " + (inTokens ?? "?") + " in, " + (outTokens ?? "?") + " out]");
+}
+
 async function main() {
   // Look for .env in the current folder, then in the folder above this file
   // (the repo root), so it is found even when you run the harness elsewhere.
@@ -317,11 +352,19 @@ async function main() {
   //   "choices": [ { "message": { "role": "assistant", "content": "Hello!" }, "finish_reason": "stop" } ],
   //   "usage":   { "prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15 }
   // }
-  const reply = data.choices[0].message.content;
-  console.log(reply);
+  reportUsage(data.usage);
 
-  // TODO(phase 0): print the token usage (data.usage) to stderr with console.error,
-  //                so it does not mix with the answer on stdout.
+  let reply;
+  try {
+    reply = assistantMessage(data).content;
+  } catch (e) {
+    console.error("Error: " + e.message);
+    return 1;
+  }
+
+  // content is null when the model answers with tool_calls instead of text.
+  // Phase 1 handles that properly; here an empty line is enough.
+  console.log(reply ?? "");
   return 0;
 }
 
