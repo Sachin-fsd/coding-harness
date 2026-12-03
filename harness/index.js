@@ -83,6 +83,15 @@ function parseArgs(argv) {
 const REQUEST_TIMEOUT_MS = 120000;
 
 /**
+ * How long to wait before each retry after an HTTP 429 (rate limited).
+ *
+ * The contract caps the TOTAL time spent sleeping at 5 seconds, so these must
+ * add up to less than that: 0.5 + 1 + 2 = 3.5s, which leaves room for the
+ * requests themselves. Three attempts after the first.
+ */
+const RETRY_DELAYS_MS = [500, 1000, 2000];
+
+/**
  * Thrown when the API cannot be reached at all: wrong address, nothing
  * listening, DNS failure, no internet, or a request that timed out.
  *
@@ -229,6 +238,42 @@ async function callLLM(baseUrl, apiKey, model, messages) {
   }
 }
 
+/** Pause for a number of milliseconds. */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Call the model, retrying when the provider rate limits us.
+ *
+ * Free tiers return 429 constantly and the limit is usually per-minute, so
+ * the very same request often succeeds half a second later. That makes 429
+ * the one error worth retrying automatically.
+ *
+ * Nothing else is retried: a 401 means the key is wrong and will still be
+ * wrong in two seconds, and resending a 400 just resends the same malformed
+ * body. Retrying those would turn one clear error into a slow one.
+ */
+async function callLLMWithRetry(baseUrl, apiKey, model, messages) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await callLLM(baseUrl, apiKey, model, messages);
+    } catch (e) {
+      const rateLimited = e instanceof ApiError && e.status === 429;
+      const triesLeft = attempt < RETRY_DELAYS_MS.length;
+      if (!rateLimited || !triesLeft) throw e; // give up: let main() report it
+
+      const delay = RETRY_DELAYS_MS[attempt];
+      // stderr, so a slow run does not look like a hang
+      console.error(
+        "[rate limited: waiting " + delay + "ms, attempt " +
+          (attempt + 2) + " of " + (RETRY_DELAYS_MS.length + 1) + "]"
+      );
+      await sleep(delay);
+    }
+  }
+}
+
 async function main() {
   // Look for .env in the current folder, then in the folder above this file
   // (the repo root), so it is found even when you run the harness elsewhere.
@@ -261,7 +306,7 @@ async function main() {
 
   let data;
   try {
-    data = await callLLM(baseUrl, apiKey, model, messages);
+    data = await callLLMWithRetry(baseUrl, apiKey, model, messages);
   } catch (e) {
     console.error("Error: " + e.message);
     return 1;
