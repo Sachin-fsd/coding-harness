@@ -26,9 +26,11 @@ const os = require("os");
  *    command: `ls` and `dir` are not the same thing).
  * 3. Set the house style. A terminal is not a chat window, so long prose and
  *    restated questions are noise here.
+ * 4. List the skills by name and description only, so the model knows what
+ *    it could load without paying for the contents on every request.
  */
-function systemPrompt() {
-  return [
+function systemPrompt(skills = new Map()) {
+  const lines = [
     "You are a coding assistant running in the user's terminal.",
     "",
     "Environment:",
@@ -47,7 +49,26 @@ function systemPrompt() {
     "- Keep answers short. This is a terminal, not a chat window.",
     "- Answer the question that was asked; do not restate it first.",
     "- Say plainly when you could not do something, and why.",
-  ].join("\n");
+  ];
+
+  // Only the names and one-line descriptions go here, never the instructions
+  // themselves. This text is resent with every request, so the full bodies
+  // would be paid for on every call and would bury the parts that matter.
+  // use_skill fetches the instructions when a skill is actually chosen.
+  if (skills.size) {
+    lines.push("");
+    lines.push("Skills available (call use_skill with the name to load one):");
+    for (const skill of skills.values()) {
+      lines.push("- " + skill.name + ": " + skill.description);
+    }
+    lines.push("");
+    lines.push(
+      "A skill holds instructions for one kind of job. Load one when it " +
+        "matches the task, then follow what it says."
+    );
+  }
+
+  return lines.join("\n");
 }
 
 module.exports = { systemPrompt };

@@ -12,6 +12,7 @@
 
 const { agentLoop } = require("./agent");
 const { systemPrompt } = require("./prompt");
+const { handleCommand } = require("./commands");
 
 /** Written before each prompt, on stderr so stdout holds only answers. */
 const PROMPT = "> ";
@@ -21,8 +22,8 @@ const PROMPT = "> ";
  *
  * Used at startup and by /clear, so the two cannot drift apart.
  */
-function newConversation() {
-  return [{ role: "system", content: systemPrompt() }];
+function newConversation(skills) {
+  return [{ role: "system", content: systemPrompt(skills) }];
 }
 
 /**
@@ -32,8 +33,8 @@ function newConversation() {
  * @param context  passed to the tools; its approve() reads from that same
  *                 reader, so a permission answer is simply the next line
  */
-async function runChat(config, reader, context) {
-  let messages = newConversation();
+async function runChat(config, reader, context, skills = new Map()) {
+  let messages = newConversation(skills);
 
   for (;;) {
     process.stderr.write(PROMPT);
@@ -51,15 +52,21 @@ async function runChat(config, reader, context) {
     const input = line.trim();
     if (!input) continue; // a blank line is not a question
 
-    if (input.startsWith("/")) {
-      const outcome = handleCommand(input);
+    let message = input;
 
-      if (outcome.exit) return 0;
-      if (outcome.clear) messages = newConversation();
-      continue; // a command never goes to the model
+    if (input.startsWith("/")) {
+      const outcome = handleCommand(input, skills);
+
+      if (outcome.kind === "exit") return 0;
+      if (outcome.kind === "clear") messages = newConversation(skills);
+
+      // Built-ins and typos are finished with; only a skill produces
+      // something to send on to the model.
+      if (outcome.kind !== "message") continue;
+      message = outcome.content;
     }
 
-    messages.push({ role: "user", content: input });
+    messages.push({ role: "user", content: message });
 
     // The loop appends the assistant's reply to `messages` itself, which is
     // what makes the next turn able to refer back to this one.
@@ -67,44 +74,4 @@ async function runChat(config, reader, context) {
   }
 }
 
-/**
- * Deal with a line that starts with "/".
- *
- * Returns what the caller should do about the conversation, rather than
- * touching it directly: keeping the array in one place makes it obvious that
- * only /clear can replace it.
- */
-function handleCommand(input) {
-  const [command] = input.split(/\s+/);
-
-  switch (command) {
-    case "/exit":
-      return { exit: true };
-
-    case "/clear":
-      console.log("Conversation cleared.");
-      return { clear: true };
-
-    case "/help":
-      printHelp();
-      return {};
-
-    default:
-      // Not an error worth exiting over: a typo in chat should just say so
-      // and leave the session running.
-      console.log("Unknown command: " + command);
-      console.log("Type /help to see the commands.");
-      return {};
-  }
-}
-
-function printHelp() {
-  console.log("Commands:");
-  console.log("  /help    show this list");
-  console.log("  /clear   forget the conversation and start again");
-  console.log("  /exit    leave the harness");
-  console.log("");
-  console.log("Anything else is sent to the model as a message.");
-}
-
-module.exports = { runChat, newConversation, handleCommand };
+module.exports = { runChat, newConversation };

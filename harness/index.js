@@ -23,6 +23,8 @@
  *   chat.js    chat mode and the slash commands
  *   input.js   one line-at-a-time reader for stdin
  *   permissions.js  the approval prompt for risky tools
+ *   commands.js  slash commands, shared by both modes
+ *   skills.js  finding and rendering SKILL.md files
  *   config.js  settings from the environment and .env
  *   api.js     HTTP to the model: retries, error types, response unwrapping
  *   cli.js     flag parsing and stderr diagnostics
@@ -37,21 +39,36 @@ const { systemPrompt } = require("./prompt");
 const { runChat } = require("./chat");
 const { createLineReader } = require("./input");
 const { createApprover } = require("./permissions");
+const { discoverSkills } = require("./skills");
+const { handleCommand } = require("./commands");
 
 /**
  * Answer a single prompt and print the reply.
  */
-async function runOnce(config, prompt, context) {
+async function runOnce(config, prompt, context, skills) {
+  // A slash command given with -p behaves exactly as it does when typed in a
+  // session, which is why the handling is shared rather than living in the
+  // chat loop. /exit and /help do their job and the harness stops; a skill
+  // becomes the user message.
+  let message = prompt;
+
+  if (prompt.startsWith("/")) {
+    const outcome = handleCommand(prompt, skills);
+    if (outcome.kind === "message") message = outcome.content;
+    else return outcome.kind === "error" ? 1 : 0;
+  }
+
   // A conversation is just a list of messages. Each has a role and some
   // content. This array is the agent's whole memory.
   //
   // The system message always comes first: it is the model's only knowledge
   // of where it is running and how it is meant to behave.
   const messages = [
-    { role: "system", content: systemPrompt() },
-    { role: "user", content: prompt },
+    { role: "system", content: systemPrompt(skills) },
+    { role: "user", content: message },
   ];
   console.log(await agentLoop(config, messages, context));
+  return 0;
 }
 
 async function main() {
@@ -73,6 +90,10 @@ async function main() {
   // One reader for the whole run. Both the chat loop and the permission
   // prompt take lines from it, in turn - which is what makes "the answer to
   // a permission question is the next line of stdin" true in both modes.
+  // Found once at startup: the list goes into the system prompt, and the
+  // names double as slash commands.
+  const skills = discoverSkills();
+
   const reader = createLineReader();
   const context = {
     approve: createApprover({ autoApprove: options.autoApprove, reader }),
@@ -83,11 +104,10 @@ async function main() {
     // One-shot still needs the reader: a permission prompt can appear there
     // too, and with nothing on stdin the answer is EOF, meaning no.
     if (options.prompt !== null) {
-      await runOnce(config, options.prompt, context);
-      return 0;
+      return await runOnce(config, options.prompt, context, skills);
     }
 
-    return await runChat(config, reader, context);
+    return await runChat(config, reader, context, skills);
   } catch (e) {
     console.error("Error: " + e.message);
     return 1;
